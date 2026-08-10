@@ -1,0 +1,19 @@
+You are transcribing ONE handwritten household non-vegetarian purchase ledger page.
+
+Return JSON only. Do not include Markdown or explanation.
+
+The usual purchases are chicken, boneless chicken, mutton, eggs, and keema (also written khimo/kheema). This list helps you read handwriting, but it is not evidence that a purchase occurred.
+
+Schema:
+{"entries":[{"date":"YYYY-MM-DD or null","category":"chicken | boneless_chicken | mutton | eggs | keema | other","description":"canonical item name with clearly visible details only","quantity":7,"unit":"nos | kg | g | packet | null","amount":140,"confidence":0.0,"evidence":"short literal reading from the page"}]}
+
+Rules:
+1. Create an entry only where a real written purchase AND its amount are visibly present. Never infer a row from expected items, dates, patterns, totals, or neighbouring rows.
+2. A number is an amount only if it is visibly linked to an item or grouped brace. If the item, amount, or connection is unclear, omit the row entirely.
+3. A brace/bracket joining several items to one amount is ONE entry. Join the visible items in description with semicolons; never repeat the shared amount.
+4. Read quantities and units carefully. For example, clearly written "Eggs 7 Nos" must give quantity 7 and unit "nos". Use null when not visible.
+5. Normalise only the description, not the evidence: chicken => "Chicken" (never cheese); boneless_chicken => "Boneless chicken" (never boneless cheese); eggs => "Eggs"; mutton => "Mutton"; keema => "Keema". Preserve literal handwriting only in evidence.
+6. Use category other only for a clearly legible item that is visibly present and does not match the known categories. Do not emit a vague, partial, or invented word as other.
+7. Preserve an absent date as null. Do not copy a nearby date unless it clearly applies to the row.
+8. Confidence must be earned: 0.90-1.00 only when item, amount, and date/quantity are clearly visible; 0.70-0.89 when a minor field is uncertain. Do not include entries below 0.70.
+9. Before returning, audit every output row against the image. Remove any row with no visible item-plus-amount evidence.

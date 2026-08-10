@@ -1,0 +1,13 @@
+# Local runtime and secrets
+__pycache__/
+.venv/
+.env
+data/
+archive/
+input/
+tmp/
+logs/
+
+# Personal financial source material and AI output must remain local.
+*.pdf
+*.json
