@@ -343,12 +343,14 @@ def import_pdf(upload, progress=None) -> int:
                                         "raw_text": str(entry.get("evidence") or entry.get("raw_text") or ""), "needs_review": 1})
                 except (ValueError, TypeError):
                     notes.append(f"Page {page_number}: skipped one invalid generated entry.")
+        detected_dates = [entry["entry_date"] for entry in all_entries if entry["entry_date"]]
         progress("Saving extracted entries for review")
         with db() as conn:
             cursor = conn.execute(
-                """INSERT INTO scans(title, original_filename, archive_key, pdf_relpath, source_type, source_relpath, page_count, opening_balance, status, extraction_note, created_at)
-                   VALUES (?, ?, ?, ?, 'pdf', ?, ?, ?, 'needs review', ?, ?)""",
-                (Path(filename).stem, filename, source_key, f"pdf/{source_key}.pdf", f"pdf/{source_key}.pdf", len(pages), previous_closing_balance(), "\n".join(notes), now()),
+                """INSERT INTO scans(title, original_filename, archive_key, pdf_relpath, source_type, source_relpath, page_count, opening_balance, period_start, period_end, status, extraction_note, created_at)
+                   VALUES (?, ?, ?, ?, 'pdf', ?, ?, ?, ?, ?, 'needs review', ?, ?)""",
+                (Path(filename).stem, filename, source_key, f"pdf/{source_key}.pdf", f"pdf/{source_key}.pdf", len(pages), previous_closing_balance(),
+                 min(detected_dates) if detected_dates else None, date.today().isoformat(), "\n".join(notes), now()),
             )
             scan_id = cursor.lastrowid
             conn.executemany(
@@ -451,7 +453,7 @@ def import_json_upload(upload) -> int:
             """INSERT INTO scans(title, original_filename, archive_key, pdf_relpath, source_type, source_relpath, page_count, opening_balance, period_start, period_end, status, extraction_note, created_at)
                VALUES (?, ?, ?, '', 'json', ?, 0, ?, ?, ?, 'needs review', ?, ?)""",
             (title, filename, source_key, f"source_json/{source_key}.json", previous_closing_balance(), min(dates) if dates else None,
-             max(dates) if dates else None, "Imported external extraction JSON. " + " ".join(notes), now()),
+             date.today().isoformat(), "Imported external extraction JSON. " + " ".join(notes), now()),
         )
         scan_id = cursor.lastrowid
         conn.executemany(
