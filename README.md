@@ -2,6 +2,8 @@
 
 Local, review-first processing for handwritten expense PDFs. It archives the original PDF and each rendered page, stores editable ledger data in SQLite, and keeps a readable JSON snapshot in sync after every edit.
 
+Use mainly for zuber diary expenses recording and balance tallying.
+
 ## What it does
 
 - Imports multi-page PDF scans from the browser, creates a SHA-256-named immutable archive copy, and renders each source page.
@@ -101,7 +103,7 @@ No API key is required for a default local LM Studio server. The PDF importer se
 
 ### External JSON flow
 
-Use the exact reusable instructions in `prompt.txt` with any external AI model. Save its JSON response, then select **External extraction JSON** on the home page. The original JSON is archived under `archive/source_json/`, dates are used to prefill the scan period, and every row enters the same review/approval flow as PDF extraction.
+Use the exact reusable instructions in `prompt.txt` with any external AI model. Save its JSON response, then select **External extraction JSON** on the home page. You can paste the JSON or choose its file, and optionally attach the scanned PDF as a view-only reference. The original JSON is archived under `archive/source_json/`; an attached PDF and rendered pages are archived locally without running extraction again. Dates are used to prefill the scan period, and every row enters the same review/approval flow as PDF extraction.
 
 ## Input-folder mode
 

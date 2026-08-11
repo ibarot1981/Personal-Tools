@@ -124,6 +124,12 @@ def init_db() -> None:
             conn.execute("ALTER TABLE entries ADD COLUMN quantity REAL")
         if "unit" not in entry_columns:
             conn.execute("ALTER TABLE entries ADD COLUMN unit TEXT")
+        if "reference_pdf_key" not in columns:
+            conn.execute("ALTER TABLE scans ADD COLUMN reference_pdf_key TEXT")
+        if "reference_pdf_filename" not in columns:
+            conn.execute("ALTER TABLE scans ADD COLUMN reference_pdf_filename TEXT")
+        if "reference_pdf_page_count" not in columns:
+            conn.execute("ALTER TABLE scans ADD COLUMN reference_pdf_page_count INTEGER NOT NULL DEFAULT 0")
 
 
 def now() -> str:
@@ -406,7 +412,37 @@ def import_json_upload(upload) -> int:
     filename = secure_filename(upload.filename or "")
     if not filename or filename.rsplit(".", 1)[-1].lower() != "json":
         raise ValueError("Please upload an extraction JSON file.")
+    return import_json_bytes(upload.read(), filename)
+
+
+def import_pasted_json(text: str, reference_pdf=None) -> int:
+    """Archive JSON pasted into the review form using the normal JSON flow."""
+    if not text or not text.strip():
+        raise ValueError("Paste an extraction JSON document or choose a JSON file.")
+    return import_json_bytes(text.encode("utf-8"), "pasted-extraction.json", reference_pdf)
+
+
+def archive_reference_pdf(upload) -> tuple[str, str, int]:
+    """Archive a PDF supplied as visual evidence for an external JSON import."""
+    filename = secure_filename(upload.filename or "")
+    if not filename or filename.rsplit(".", 1)[-1].lower() not in ALLOWED_EXTENSIONS:
+        raise ValueError("The optional reference scan must be a PDF file.")
     raw = upload.read()
+    if not raw:
+        raise ValueError("The optional reference scan is empty.")
+    reference_key = hashlib.sha256(raw).hexdigest()
+    archive_pdf = ARCHIVE / "pdf" / f"{reference_key}.pdf"
+    if not archive_pdf.exists():
+        archive_pdf.write_bytes(raw)
+    page_directory = ARCHIVE / "pages" / reference_key
+    pages = sorted(page_directory.glob("page-*.png")) if page_directory.exists() else []
+    if not pages:
+        pages = pages_for_pdf(archive_pdf, reference_key)
+    return reference_key, filename, len(pages)
+
+
+def import_json_bytes(raw: bytes, filename: str, reference_pdf=None) -> int:
+    """Validate, archive, and load externally produced extraction JSON."""
     source_key = hashlib.sha256(raw).hexdigest()
     try:
         document = json.loads(raw.decode("utf-8"))
@@ -418,6 +454,7 @@ def import_json_upload(upload) -> int:
         duplicate = conn.execute("SELECT id FROM scans WHERE archive_key = ?", (source_key,)).fetchone()
     if duplicate:
         raise ValueError(f"This exact JSON is already archived as scan #{duplicate['id']}.")
+    reference = archive_reference_pdf(reference_pdf) if reference_pdf and reference_pdf.filename else (None, None, 0)
     source_path = ARCHIVE / "source_json" / f"{source_key}.json"
     source_path.write_bytes(raw)
     rows, notes, dates = [], [], []
@@ -450,10 +487,10 @@ def import_json_upload(upload) -> int:
     title = str(source_scan.get("title") or Path(filename).stem).strip()
     with db() as conn:
         cursor = conn.execute(
-            """INSERT INTO scans(title, original_filename, archive_key, pdf_relpath, source_type, source_relpath, page_count, opening_balance, period_start, period_end, status, extraction_note, created_at)
-               VALUES (?, ?, ?, '', 'json', ?, 0, ?, ?, ?, 'needs review', ?, ?)""",
+            """INSERT INTO scans(title, original_filename, archive_key, pdf_relpath, source_type, source_relpath, page_count, opening_balance, period_start, period_end, status, extraction_note, created_at, reference_pdf_key, reference_pdf_filename, reference_pdf_page_count)
+               VALUES (?, ?, ?, '', 'json', ?, 0, ?, ?, ?, 'needs review', ?, ?, ?, ?, ?)""",
             (title, filename, source_key, f"source_json/{source_key}.json", previous_closing_balance(), min(dates) if dates else None,
-             date.today().isoformat(), "Imported external extraction JSON. " + " ".join(notes), now()),
+             date.today().isoformat(), "Imported external extraction JSON. " + " ".join(notes), now(), *reference),
         )
         scan_id = cursor.lastrowid
         conn.executemany(
@@ -527,9 +564,17 @@ def job_status(job_id: str):
 @app.post("/scans/import-json")
 def upload_json():
     try:
-        scan_id = import_json_upload(request.files.get("json")) if request.files.get("json") else None
-        if scan_id is None:
-            raise ValueError("Choose an extraction JSON file to import.")
+        upload = request.files.get("json")
+        reference_pdf = request.files.get("reference_pdf")
+        pasted_json = request.form.get("json_text", "")
+        has_file = bool(upload and upload.filename)
+        has_pasted_json = bool(pasted_json.strip())
+        if has_file and has_pasted_json:
+            raise ValueError("Choose a JSON file or paste JSON, not both.")
+        if has_file:
+            scan_id = import_json_bytes(upload.read(), secure_filename(upload.filename or ""), reference_pdf)
+        else:
+            scan_id = import_pasted_json(pasted_json, reference_pdf)
         flash("JSON archived and loaded for review. Confirm all entries before finalising.", "success")
         return redirect(url_for("scan_detail", scan_id=scan_id))
     except ValueError as exc:
@@ -566,7 +611,14 @@ def scan_detail(scan_id: int):
             preview = conn.execute("SELECT description, amount FROM entries WHERE scan_id=? ORDER BY id LIMIT 3", (prior["id"],)).fetchall()
             history.append({"scan": prior, "preview": preview,
                             "closing": float(prior["opening_balance"]) + float(prior["additions"]) - float(prior["expenses"])})
-    return render_template("scan.html", totals=totals, entries=entries, history=history,
+    source_json = None
+    if totals["scan"]["source_type"] == "json":
+        source_path = ARCHIVE / "source_json" / f"{totals['scan']['archive_key']}.json"
+        try:
+            source_json = json.dumps(json.loads(source_path.read_text(encoding="utf-8")), indent=2, ensure_ascii=False)
+        except (OSError, json.JSONDecodeError):
+            source_json = "The archived source JSON could not be displayed."
+    return render_template("scan.html", totals=totals, entries=entries, history=history, source_json=source_json,
                            default_recipients=os.environ.get("SUMMARY_RECIPIENTS", ""))
 
 
@@ -576,15 +628,46 @@ def create_entry(scan_id: int):
         description = request.form.get("description", "").strip()
         if not description:
             raise ValueError("Item/description is required.")
+        kind = request.form.get("kind", "expense")
+        if kind not in {"expense", "addition"}:
+            raise ValueError("Entry type must be an expense or addition.")
+        entry_date = validate_date(request.form.get("entry_date"))
+        quantity = optional_quantity(request.form.get("quantity"))
+        unit = optional_unit(request.form.get("unit"))
+        amount = as_amount(request.form.get("amount"))
         with db() as conn:
-            conn.execute("""INSERT INTO entries(scan_id,entry_date,description,amount,kind,source_page,confidence,quantity,unit,raw_text,needs_review,created_at)
+            cursor = conn.execute("""INSERT INTO entries(scan_id,entry_date,description,amount,kind,source_page,confidence,quantity,unit,raw_text,needs_review,created_at)
                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-                         (scan_id, validate_date(request.form.get("entry_date")), description, as_amount(request.form.get("amount")),
-                          request.form.get("kind", "expense"), None, None, optional_quantity(request.form.get("quantity")),
-                          optional_unit(request.form.get("unit")), "Manually added", 0, now()))
+                         (scan_id, entry_date, description, amount, kind, None, None, quantity, unit, "Manually added", 0, now()))
+            entry_id = cursor.lastrowid
         write_scan_json(scan_id)
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify({"ok": True, "entry": {"id": entry_id, "entry_date": entry_date, "description": description,
+                                                     "quantity": quantity, "unit": unit, "amount": amount, "kind": kind}}), 201
         flash("Entry added.", "success")
     except ValueError as exc:
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify({"error": str(exc)}), 400
+        flash(str(exc), "error")
+    return redirect(url_for("scan_detail", scan_id=scan_id))
+
+
+@app.post("/scans/<int:scan_id>/reference-pdf")
+def attach_reference_pdf(scan_id: int):
+    scan = scan_totals(scan_id)["scan"]
+    try:
+        if scan["source_type"] == "pdf":
+            raise ValueError("This record already has its original scanned PDF.")
+        upload = request.files.get("reference_pdf")
+        if not upload or not upload.filename:
+            raise ValueError("Choose a scanned PDF to attach.")
+        reference_key, filename, page_count = archive_reference_pdf(upload)
+        with db() as conn:
+            conn.execute("""UPDATE scans SET reference_pdf_key=?, reference_pdf_filename=?, reference_pdf_page_count=?
+                            WHERE id=?""", (reference_key, filename, page_count, scan_id))
+        write_scan_json(scan_id)
+        flash("Scanned PDF attached for reference.", "success")
+    except (RuntimeError, ValueError) as exc:
         flash(str(exc), "error")
     return redirect(url_for("scan_detail", scan_id=scan_id))
 
