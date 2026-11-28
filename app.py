@@ -619,6 +619,7 @@ def scan_detail(scan_id: int):
         except (OSError, json.JSONDecodeError):
             source_json = "The archived source JSON could not be displayed."
     return render_template("scan.html", totals=totals, entries=entries, history=history, source_json=source_json,
+                           scan_summary=build_summary(scan_id) if totals["scan"]["status"] == "final" else None,
                            default_recipients=os.environ.get("SUMMARY_RECIPIENTS", ""))
 
 
@@ -642,7 +643,8 @@ def create_entry(scan_id: int):
             entry_id = cursor.lastrowid
         write_scan_json(scan_id)
         if request.headers.get("X-Requested-With") == "XMLHttpRequest":
-            return jsonify({"ok": True, "entry": {"id": entry_id, "entry_date": entry_date, "description": description,
+            return jsonify({"ok": True, "summary": build_summary(scan_id) if scan_totals(scan_id)["scan"]["status"] == "final" else None,
+                            "entry": {"id": entry_id, "entry_date": entry_date, "description": description,
                                                      "quantity": quantity, "unit": unit, "amount": amount, "kind": kind}}), 201
         flash("Entry added.", "success")
     except ValueError as exc:
@@ -718,7 +720,8 @@ def bulk_update_entries(scan_id: int):
                 raise ValueError("The ledger changed; refresh the page and try saving again.")
             conn.executemany("UPDATE entries SET entry_date=?, description=?, amount=?, kind=?, quantity=?, unit=?, needs_review=? WHERE id=?", updates)
         write_scan_json(scan_id)
-        return jsonify({"ok": True, "message": f"Saved {len(updates)} entries."})
+        return jsonify({"ok": True, "message": f"Saved {len(updates)} entries.",
+                        "summary": build_summary(scan_id) if scan_totals(scan_id)["scan"]["status"] == "final" else None})
     except (TypeError, ValueError) as exc:
         return jsonify({"error": str(exc)}), 400
 

@@ -11,6 +11,7 @@ Use mainly for zuber diary expenses recording and balance tallying.
 - Captures a scan-specific opening balance, additions, expenses, closing balance, and optional period dates.
 - Lets a reviewer correct, add, or delete entries. Money added must be recorded as an `Addition`, not as a negative expense.
 - Exports a human-readable JSON archive and a date-wise plain-text summary. It can mail the text summary using a configured SMTP account.
+- After saving a scan as **final**, shows its summary in the right panel with a **Copy** button and selectable text. The summary refreshes when entries are saved.
 
 ## Install on another Windows machine
 
